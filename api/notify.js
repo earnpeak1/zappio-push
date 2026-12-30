@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { initializeApp, cert, getApps } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore } = require('firebase-admin/firestore');
@@ -7,11 +8,31 @@ if (!getApps().length) {
   initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 }
 
+const sign = s => crypto.createHmac('sha256', process.env.FIREBASE_SERVICE_ACCOUNT).update(s).digest('hex');
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', 'https://earnpeak1.github.io');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(204).end();
+  const q = req.query || {};
+  // Sender ki DP (sirf notification wale signed link se)
+  if (req.method === 'GET' && q.dp && q.s === sign('dp:' + q.dp)) {
+    const u = (await getFirestore().collection('users').doc(String(q.dp)).get()).data();
+    const m = /^data:(image\/\w+);base64,(.+)$/.exec((u && u.dp) || '');
+    if (!m) return res.status(404).end();
+    res.setHeader('Content-Type', m[1]);
+    return res.status(200).send(Buffer.from(m[2], 'base64'));
+  }
   if (req.method !== 'POST') return res.status(405).end();
+  const b = req.body || {};
+  // Notification ya full screen se call Decline
+  if (b.decline) {
+    const ref = getFirestore().collection('calls').doc(String(b.decline));
+    const c = (await ref.get()).data();
+    if (!c || !c.at || b.k !== sign('call:' + b.decline + ':' + c.at.toMillis())) return res.status(403).end();
+    await ref.delete();
+    return res.status(200).end();
+  }
   try {
     const token = (req.headers.authorization || '').replace('Bearer ', '');
     const { uid } = await getAuth().verifyIdToken(token);
@@ -35,9 +56,23 @@ module.exports = async (req, res) => {
     if (!tokens.length) return res.status(200).json({ sent: 0 });
 
     const type = msg ? 'message' : data.video ? 'video' : 'audio';
+    const user = (await db.collection('users').doc(uid).get()).data() || {};
+    let title = user.name || 'Zappio user';
+    let body = msg ? data.text || (data.aud ? '🎤 Voice note' : '📷 Photo') : '';
+    if (msg && data.g) {
+      const g = (await db.collection('groups').doc(data.to).get()).data() || {};
+      body = title + ': ' + body;
+      title = g.name || 'Group';
+    }
     const out = await getMessaging().sendEachForMulticast({
       tokens,
-      data: { type },
+      data: {
+        type,
+        title: String(title).slice(0, 80),
+        body: String(body).slice(0, 300),
+        dp: `https://${req.headers.host}/api/notify?dp=${uid}&s=${sign('dp:' + uid)}`,
+        ...(call && { id: call, k: sign('call:' + call + ':' + data.at.toMillis()) })
+      },
       android: { priority: 'high', ttl: msg ? 86400000 : 45000 }
     });
     res.status(200).json({ sent: out.successCount });
