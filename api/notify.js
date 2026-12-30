@@ -15,7 +15,7 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(204).end();
   const q = req.query || {};
-  // Sender ki DP (sirf notification wale signed link se)
+  // Sender photo (only through the signed notification link)
   if (req.method === 'GET' && q.dp && q.s === sign('dp:' + q.dp)) {
     const u = (await getFirestore().collection('users').doc(String(q.dp)).get()).data();
     const m = /^data:(image\/\w+);base64,(.+)$/.exec((u && u.dp) || '');
@@ -25,7 +25,7 @@ module.exports = async (req, res) => {
   }
   if (req.method !== 'POST') return res.status(405).end();
   const b = req.body || {};
-  // Notification ya full screen se call Decline
+  // Decline a call from the notification or full screen
   if (b.decline) {
     const ref = getFirestore().collection('calls').doc(String(b.decline));
     const c = (await ref.get()).data();
@@ -37,17 +37,26 @@ module.exports = async (req, res) => {
     const token = (req.headers.authorization || '').replace('Bearer ', '');
     const { uid } = await getAuth().verifyIdToken(token);
     const db = getFirestore();
+    // Call server password only for signed-in users (from Vercel env variables)
+    if (req.body && req.body.ice) {
+      const c = { username: process.env.TURN_USER, credential: process.env.TURN_PASS };
+      return res.status(200).json(c.username && c.credential ? c : {});
+    }
     const { msg, call } = req.body || {};
     const id = msg || call;
     if (typeof id !== 'string' || !id || id.includes('/')) return res.status(400).end();
 
-    // Sirf wahi notification jayegi jis ka message/call sach mein is user ne banaya ho
+    // Notify only for a message or call that this user really created
     const ref = db.collection(msg ? 'messages' : 'calls').doc(id);
     const data = (await ref.get()).data();
     const fresh = data && data.at && Date.now() - data.at.toMillis() < 120000;
     if (!fresh || data.from !== uid) return res.status(403).end();
     if (data.notified) return res.status(200).json({ sent: 0 });
     await ref.update({ notified: true });
+    if (call) {
+      const r = (await db.collection('users').doc(call).get()).data() || {};
+      if ((r.noCall || []).includes(uid)) return res.status(200).json({ sent: 0 });
+    }
 
     const to = msg ? data.p.filter(x => x !== uid) : [call];
     if (!to.length) return res.status(200).json({ sent: 0 });
@@ -58,7 +67,7 @@ module.exports = async (req, res) => {
     const type = msg ? 'message' : data.video ? 'video' : 'audio';
     const user = (await db.collection('users').doc(uid).get()).data() || {};
     let title = user.name || 'Zappio user';
-    let body = msg ? data.text || (data.aud ? '🎤 Voice note' : '📷 Photo') : '';
+    let body = msg ? data.text || (data.aud ? 'Voice note' : 'Photo') : '';
     if (msg && data.g) {
       const g = (await db.collection('groups').doc(data.to).get()).data() || {};
       body = title + ': ' + body;
