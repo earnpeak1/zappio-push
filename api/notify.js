@@ -64,13 +64,14 @@ module.exports = async (req, res) => {
       body = title + ': ' + body;
       title = g.name || 'Group';
     }
+    const noDp = user.dpNone || to.some(x => (user.hideDp || []).includes(x));
     const out = await getMessaging().sendEachForMulticast({
       tokens,
       data: {
         type,
         title: String(title).slice(0, 80),
         body: String(body).slice(0, 300),
-        dp: `https://${req.headers.host}/api/notify?dp=${uid}&s=${sign('dp:' + uid)}`,
+        dp: noDp ? '' : `https://${req.headers.host}/api/notify?dp=${uid}&s=${sign('dp:' + uid)}`,
         ...(call && { id: call, k: sign('call:' + call + ':' + data.at.toMillis()) })
       },
       android: { priority: 'high', ttl: msg ? 86400000 : 45000 }
