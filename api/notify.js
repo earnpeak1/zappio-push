@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const { initializeApp, cert, getApps } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
-const { getFirestore } = require('firebase-admin/firestore');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 
 if (!getApps().length) {
@@ -33,6 +33,34 @@ module.exports = async (req, res) => {
     await ref.delete();
     return res.status(200).end();
   }
+  // Reply / Mark as read from the notification
+  if (b.act) {
+    const db = getFirestore(), u = String(b.u), id = String(b.id);
+    if (b.k !== sign('act:' + id + ':' + u)) return res.status(403).end();
+    const ref = db.collection('messages').doc(id), m = (await ref.get()).data();
+    if (!m || !m.p.includes(u) || Date.now() - m.at.toMillis() > 86400000) return res.status(403).end();
+    const me = (await db.collection('users').doc(u).get()).data() || {};
+    if (!m.g) await ref.update({ st: me.noReceipt ? 1 : 2 });
+    const text = String(b.text || '').trim().slice(0, 2000);
+    if (b.act !== 'reply' || !text) return res.status(200).end();
+    let to = m.from, p = [u, m.from];
+    if (m.g) {
+      const g = (await db.collection('groups').doc(m.to).get()).data();
+      if (!g || !g.members.includes(u) || (g.type === 'community' && g.owner !== u && !(g.admins || []).includes(u))) return res.status(403).end();
+      to = m.to; p = g.members;
+    } else {
+      const o = (await db.collection('users').doc(m.from).get()).data() || {};
+      if ((o.blocked || []).includes(u)) return res.status(403).end();
+    }
+    const nref = db.collection('messages').doc();
+    await nref.set({ p, from: u, to, text, img: '', st: 0, at: FieldValue.serverTimestamp(), ...(m.g && { g: true, n: me.name || 'User' }) });
+    // notify the other side about this reply
+    const t = await db.getAll(...p.filter(x => x !== u).slice(0, 500).map(x => db.collection('tokens').doc(x)));
+    const list = t.filter(d => d.data() && d.data().t).map(d => ({ token: d.data().t, android: { priority: 'high' },
+      data: { type: 'message', title: String(me.name || 'Zappio user'), body: text.slice(0, 300), dp: '', mid: nref.id, u: d.id, k: sign('act:' + nref.id + ':' + d.id) } }));
+    if (list.length) await getMessaging().sendEach(list);
+    return res.status(200).end();
+  }
   try {
     const token = (req.headers.authorization || '').replace('Bearer ', '');
     const { uid } = await getAuth().verifyIdToken(token);
@@ -61,7 +89,8 @@ module.exports = async (req, res) => {
     const to = msg ? data.p.filter(x => x !== uid) : [call];
     if (!to.length) return res.status(200).json({ sent: 0 });
     const docs = await db.getAll(...to.map(x => db.collection('tokens').doc(x)));
-    const tokens = docs.map(d => d.data() && d.data().t).filter(Boolean).slice(0, 500);
+    const owners = docs.filter(d => d.data() && d.data().t).map(d => d.id);
+    const tokens = docs.map(d => d.data() && d.data().t).filter(Boolean);
     if (!tokens.length) return res.status(200).json({ sent: 0 });
 
     const type = msg ? 'message' : data.video ? 'video' : 'audio';
@@ -74,18 +103,21 @@ module.exports = async (req, res) => {
       title = g.name || 'Group';
     }
     const noDp = user.dpNone || to.some(x => (user.hideDp || []).includes(x));
-    const out = await getMessaging().sendEachForMulticast({
-      tokens,
+    const list = tokens.map((t, i) => ({
+      token: t,
       data: {
         type,
+        ...(msg && { mid: id, u: owners[i], k: sign('act:' + id + ':' + owners[i]) }),
         title: String(title).slice(0, 80),
         body: String(body).slice(0, 300),
         dp: noDp ? '' : `https://${req.headers.host}/api/notify?dp=${uid}&s=${sign('dp:' + uid)}`,
         ...(call && { id: call, k: sign('call:' + call + ':' + data.at.toMillis()) })
       },
       android: { priority: 'high', ttl: msg ? 86400000 : 45000 }
-    });
-    res.status(200).json({ sent: out.successCount });
+    }));
+    let sent = 0;
+    for (let i = 0; i < list.length; i += 500) sent += (await getMessaging().sendEach(list.slice(i, i + 500))).successCount;
+    res.status(200).json({ sent });
   } catch (e) {
     console.error(e);
     res.status(500).end();
