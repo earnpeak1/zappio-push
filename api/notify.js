@@ -12,7 +12,7 @@ if (!getApps().length) {
 const API_KEY = 'AIzaSyCHMR5QJ6d9IXjBJ3tx101b_9Tuj8-JIIw';
 
 // TEST: in accounts ko Android system khud notification dikhata hai (apna number ya email likhein)
-const SYSTEM_NOTIFY = ['03315538430'];
+const SYSTEM_NOTIFY = ['923315538430'];
 
 const sign = s => crypto.createHmac('sha256', process.env.FIREBASE_SERVICE_ACCOUNT).update(s).digest('hex');
 
