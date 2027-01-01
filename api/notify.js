@@ -70,7 +70,7 @@ module.exports = async (req, res) => {
     const ref = db.collection('messages').doc(id), m = (await ref.get()).data();
     if (!m || !m.p.includes(u) || Date.now() - m.at.toMillis() > 86400000) return res.status(403).end();
     const me = (await db.collection('users').doc(u).get()).data() || {};
-    if (!m.g) await ref.update({ st: me.noReceipt ? 1 : 2 });
+    if (!m.g) await ref.update({ st: me.noReceipt ? 3 : 2 });
     const text = String(b.text || '').trim().slice(0, 2000);
     if (b.act !== 'reply' || !text) return res.status(200).end();
     let to = m.from, p = [u, m.from];
