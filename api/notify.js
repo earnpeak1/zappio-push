@@ -205,7 +205,7 @@ module.exports = async (req, res) => {
       r.responses.forEach(x => x.error && console.error('push failed', x.error.code, x.error.message));
       sent += r.successCount;
     }
-    console.log('push', type, 'sent', sent, 'of', list.length);
+    console.log('push', type, 'sent', sent, 'of', list.length, 'system', list.filter(m => m.android.notification).length);
     res.status(200).json({ sent });
   } catch (e) {
     console.error(e);
