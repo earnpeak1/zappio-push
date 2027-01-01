@@ -10,6 +10,9 @@ if (!getApps().length) {
 
 const sign = s => crypto.createHmac('sha256', process.env.FIREBASE_SERVICE_ACCOUNT).update(s).digest('hex');
 
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+const hash = (p, salt) => crypto.scryptSync(String(p), salt, 32).toString('hex');
+
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', 'https://earnpeak1.github.io');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -23,8 +26,32 @@ module.exports = async (req, res) => {
     res.setHeader('Content-Type', m[1]);
     return res.status(200).send(Buffer.from(m[2], 'base64'));
   }
+  // Two-step reset link from email
+  if (req.method === 'GET' && q.reset && q.oobCode && q.apiKey) {
+    const email = (await getAuth().getUser(String(q.reset))).email;
+    const x = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=' + encodeURIComponent(q.apiKey),
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, oobCode: q.oobCode }) });
+    const who = await x.json();
+    if (!x.ok || who.localId !== q.reset) return res.status(403).send('Link expired. Request a new one.');
+    const tref = getFirestore().collection('tfa').doc(who.localId), saved = (await tref.get()).data();
+    if (saved?.email && saved.email !== String(email).toLowerCase()) return res.status(403).send('This is not the recovery email.');
+    await tref.delete();
+    return res.status(200).send('Two-step verification is off. Open Zappio and tap Check again.');
+  }
   if (req.method !== 'POST') return res.status(405).end();
   const b = req.body || {};
+  // Login with phone number when the account uses a real email (password checked first)
+  if (b.plogin) {
+    const found = await getFirestore().collection('users').where('phone', '==', String(b.plogin)).limit(5).get();
+    for (const d of found.docs) {
+      const email = (await getAuth().getUser(d.id).catch(() => null))?.email;
+      if (!email) continue;
+      const x = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=AIzaSyCHMR5QJ6d9IXjBJ3tx101b_9Tuj8-JIIw',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: String(b.password || '') }) });
+      if (x.ok) return res.status(200).json({ email });
+    }
+    return res.status(403).json({});
+  }
   // Decline a call from the notification or full screen
   if (b.decline) {
     const ref = getFirestore().collection('calls').doc(String(b.decline));
@@ -63,8 +90,50 @@ module.exports = async (req, res) => {
   }
   try {
     const token = (req.headers.authorization || '').replace('Bearer ', '');
-    const { uid } = await getAuth().verifyIdToken(token);
+    const who = await getAuth().verifyIdToken(token);
+    const { uid } = who;
     const db = getFirestore();
+    if (b.tfa) {
+      const ref = db.collection('tfa').doc(uid), d = (await ref.get()).data();
+      const known = !!(d && b.token && d.devices.includes(sha(b.token)));
+      const fail = (code, error) => res.status(code).json({ error });
+      const pass = list => [...new Set([...(list || []), who.auth_time])].slice(-10);
+      if (b.tfa === 'status') {
+        if (known) await ref.update({ ok: pass(d.ok) });
+        return res.status(200).json({ on: !!d, ok: known });
+      }
+      if (b.tfa === 'check') {
+        const out = await db.runTransaction(async t => {
+          const c = (await t.get(ref)).data();
+          if (!c) return [200, { token: '' }];
+          if (c.until > Date.now()) return [429, { error: 'Too many tries. Wait 15 minutes' }];
+          if (hash(b.pass, c.salt) !== c.hash) {
+            const fails = (c.fails || 0) + 1;
+            t.update(ref, fails >= 5 ? { fails: 0, until: Date.now() + 900000 } : { fails });
+            return [403, { error: 'Wrong 2-step password' }];
+          }
+          const token = crypto.randomBytes(24).toString('hex');
+          t.update(ref, { fails: 0, devices: [...c.devices, sha(token)].slice(-10), ok: pass(c.ok) });
+          return [200, { token }];
+        });
+        return res.status(out[0]).json(out[1]);
+      }
+      // change or turn off: login password just entered, and this device already passed
+      if (Date.now() / 1000 - who.auth_time > 300) return fail(403, 'Enter your login password again');
+      if (d && !known) return fail(403, 'Log out, log in with the 2-step password, then retry');
+      if (b.tfa === 'off') { await ref.delete(); return res.status(200).json({}); }
+      if (b.tfa !== 'set' || String(b.pass || '').length < 6) return fail(400, 'Password too short');
+      const mail = who.email || '';
+      if (mail.endsWith('@phone.zappio.app')) {
+        if (!/^\S+@\S+\.\S+$/.test(b.email || '')) return fail(400, 'Enter a real email');
+        try { await getAuth().updateUser(uid, { email: b.email }); }
+        catch (e) { return fail(400, 'This email cannot be used'); }
+        await db.collection('users').doc(uid).set({ phone: mail.split('@')[0] }, { merge: true });
+      }
+      const salt = crypto.randomBytes(16).toString('hex'), token = crypto.randomBytes(24).toString('hex');
+      await ref.set({ salt, hash: hash(b.pass, salt), devices: [sha(token)], fails: 0, ok: [who.auth_time], email: (await getAuth().getUser(uid)).email });
+      return res.status(200).json({ token });
+    }
     // Call server password only for signed-in users (from Vercel env variables)
     if (req.body && req.body.ice) {
       const c = { username: process.env.TURN_USER, credential: process.env.TURN_PASS };
