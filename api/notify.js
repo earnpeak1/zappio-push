@@ -11,6 +11,9 @@ if (!getApps().length) {
 // Only our own project's key: never take it from the request
 const API_KEY = 'AIzaSyCHMR5QJ6d9IXjBJ3tx101b_9Tuj8-JIIw';
 
+// TEST: in accounts ko Android system khud notification dikhata hai (apna number ya email likhein)
+const SYSTEM_NOTIFY = ['03XXXXXXXXX'];
+
 const sign = s => crypto.createHmac('sha256', process.env.FIREBASE_SERVICE_ACCOUNT).update(s).digest('hex');
 
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -187,6 +190,15 @@ module.exports = async (req, res) => {
       },
       android: { priority: 'high', ttl: msg ? 86400000 : 45000 }
     }));
+    if (msg) {
+      const found = (await getAuth().getUsers(owners.slice(0, 100).map(x => ({ uid: x })))).users;
+      const test = found.filter(x => SYSTEM_NOTIFY.includes(String(x.email || '').replace('@phone.zappio.app', ''))).map(x => x.uid);
+      list.forEach((m, i) => {
+        if (!test.includes(owners[i])) return;
+        m.android.notification = { title: m.data.title, body: m.data.body || 'New message', sound: 'default', tag: m.data.title };
+        console.log('system notification on');
+      });
+    }
     let sent = 0;
     for (let i = 0; i < list.length; i += 500) {
       const r = await getMessaging().sendEach(list.slice(i, i + 500));
