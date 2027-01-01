@@ -192,6 +192,7 @@ module.exports = async (req, res) => {
     }));
     if (msg) {
       const found = (await getAuth().getUsers(owners.slice(0, 100).map(x => ({ uid: x })))).users;
+      console.log('to', found.map(x => x.email).join());
       const test = found.filter(x => SYSTEM_NOTIFY.includes(String(x.email || '').replace('@phone.zappio.app', ''))).map(x => x.uid);
       list.forEach((m, i) => {
         if (!test.includes(owners[i])) return;
