@@ -188,7 +188,12 @@ module.exports = async (req, res) => {
       android: { priority: 'high', ttl: msg ? 86400000 : 45000 }
     }));
     let sent = 0;
-    for (let i = 0; i < list.length; i += 500) sent += (await getMessaging().sendEach(list.slice(i, i + 500))).successCount;
+    for (let i = 0; i < list.length; i += 500) {
+      const r = await getMessaging().sendEach(list.slice(i, i + 500));
+      r.responses.forEach(x => x.error && console.error('push failed', x.error.code, x.error.message));
+      sent += r.successCount;
+    }
+    console.log('push', type, 'sent', sent, 'of', list.length);
     res.status(200).json({ sent });
   } catch (e) {
     console.error(e);
