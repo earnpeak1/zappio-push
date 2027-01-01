@@ -8,6 +8,9 @@ if (!getApps().length) {
   initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 }
 
+// Only our own project's key: never take it from the request
+const API_KEY = 'AIzaSyCHMR5QJ6d9IXjBJ3tx101b_9Tuj8-JIIw';
+
 const sign = s => crypto.createHmac('sha256', process.env.FIREBASE_SERVICE_ACCOUNT).update(s).digest('hex');
 
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -27,9 +30,9 @@ module.exports = async (req, res) => {
     return res.status(200).send(Buffer.from(m[2], 'base64'));
   }
   // Two-step reset link from email
-  if (req.method === 'GET' && q.reset && q.oobCode && q.apiKey) {
+  if (req.method === 'GET' && q.reset && q.oobCode) {
     const email = (await getAuth().getUser(String(q.reset))).email;
-    const x = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=' + encodeURIComponent(q.apiKey),
+    const x = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithEmailLink?key=' + API_KEY,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, oobCode: q.oobCode }) });
     const who = await x.json();
     if (!x.ok || who.localId !== q.reset) return res.status(403).send('Link expired. Request a new one.');
@@ -46,7 +49,7 @@ module.exports = async (req, res) => {
     for (const d of found.docs) {
       const email = (await getAuth().getUser(d.id).catch(() => null))?.email;
       if (!email) continue;
-      const x = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=AIzaSyCHMR5QJ6d9IXjBJ3tx101b_9Tuj8-JIIw',
+      const x = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + API_KEY,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: String(b.password || '') }) });
       if (x.ok) return res.status(200).json({ email });
     }
